@@ -1,0 +1,215 @@
+repositories:
+  - name: jetstack
+    url: https://charts.jetstack.io
+  - name: envoy-gateway
+    url: docker.io/envoyproxy
+    oci: true
+  - name: cnpg
+    url: https://cloudnative-pg.github.io/charts
+  - name: valkey
+    url: https://valkey.io/valkey-helm/
+
+releases:
+  - name: cert-manager
+    namespace: cert-manager
+    chart: jetstack/cert-manager
+    createNamespace: true
+    wait: true
+    values:
+      - crds:
+          enabled: true
+      - config:
+          apiVersion: controller.config.cert-manager.io/v1alpha1
+          kind: ControllerConfiguration
+          enableGatewayAPI: true
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: sh
+        args:
+          - -c
+          - |
+            kubectl create namespace cert-manager --dry-run=client -o yaml | kubectl apply -f -
+            kubectl create secret tls ca-cert \
+              --namespace cert-manager \
+              --cert="$(mkcert -CAROOT)/rootCA.pem" \
+              --key="$(mkcert -CAROOT)/rootCA-key.pem" \
+              --dry-run=client -o yaml | kubectl apply -f -
+      - events: ["postsync"]
+        showlogs: true
+        command: sh
+        args:
+          - -c
+          - |
+            kubectl apply -f - <<'EOF'
+            apiVersion: cert-manager.io/v1
+            kind: ClusterIssuer
+            metadata:
+              name: ca-issuer
+            spec:
+              ca:
+                secretName: ca-cert
+            EOF
+
+  - name: envoy-gateway
+    namespace: envoy-gateway-system
+    chart: envoy-gateway/gateway-helm
+    createNamespace: true
+    wait: true
+    hooks:
+      - events: ["postsync"]
+        showlogs: true
+        command: sh
+        args:
+          - -c
+          - |
+            kubectl apply -f - <<'EOF'
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: GatewayClass
+            metadata:
+              name: envoy-gateway
+            spec:
+              controllerName: gateway.envoyproxy.io/gatewayclass-controller
+            ---
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: Gateway
+            metadata:
+              name: gateway
+              namespace: default
+              annotations:
+                cert-manager.io/cluster-issuer: ca-issuer
+            spec:
+              gatewayClassName: envoy-gateway
+              listeners:
+                - name: https
+                  hostname: "*.homelab.localhost"
+                  protocol: HTTPS
+                  port: 443
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: gateway-cert
+                        kind: Secret
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+            EOF
+
+  - name: cnpg
+    namespace: cnpg-system
+    chart: cnpg/cloudnative-pg
+    createNamespace: true
+    wait: true
+  - name: n8n-cnpg
+    namespace: n8n
+    chart: cnpg/cluster
+    createNamespace: true
+    wait: true
+    needs:
+      - cnpg-system/cnpg
+    values:
+      - cluster:
+          instances: 1
+          storage:
+            size: 1Gi
+          initdb:
+            database: n8n
+            owner: n8n
+            postInitSQL:
+              - CREATE EXTENSION IF NOT EXISTS vector;
+
+  - name: n8n-valkey
+    namespace: n8n
+    chart: valkey/valkey
+    createNamespace: true
+    wait: true
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: sh
+        args:
+          - -c
+          - |
+            kubectl create namespace n8n --dry-run=client -o yaml | kubectl apply -f -
+            kubectl create secret generic valkey-auth \
+              --namespace n8n \
+              --from-literal=redis-password="${REDIS_PASSWORD:?}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+            kubectl create secret generic n8n-core-secrets \
+              --namespace n8n \
+              --from-literal=N8N_ENCRYPTION_KEY="${N8N_ENCRYPTION_KEY:?}" \
+              --from-literal=N8N_RUNNERS_AUTH_TOKEN="${N8N_RUNNERS_AUTH_TOKEN:?}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+    values:
+      - auth:
+          enabled: true
+          usersExistingSecret: valkey-auth
+          aclUsers:
+            default:
+              permissions: "~* &* +@all"
+              passwordKey: "redis-password"
+      - persistence:
+          enabled: true
+          size: 512Mi
+
+  - name: n8n
+    namespace: n8n
+    createNamespace: true
+    chart: oci://ghcr.io/n8n-io/n8n-helm-chart/n8n
+    needs:
+      - n8n-cnpg
+      - n8n-valkey
+    values:
+      - n8n.yaml
+    hooks:
+      - events: ["postsync"]
+        showlogs: true
+        command: sh
+        args:
+          - -c
+          - |
+            kubectl apply -f - <<'EOF'
+            apiVersion: gateway.networking.k8s.io/v1
+            kind: HTTPRoute
+            metadata:
+              name: n8n
+              namespace: n8n
+            spec:
+              parentRefs:
+                - name: gateway
+                  namespace: default
+                  sectionName: https
+              hostnames:
+                - n8n.homelab.localhost
+              rules:
+                - timeouts:
+                    request: 0s
+                  matches:
+                    - path:
+                        type: PathPrefix
+                        value: /webhook/
+                    - path:
+                        type: PathPrefix
+                        value: /webhook-waiting/
+                    - path:
+                        type: PathPrefix
+                        value: /form/
+                    - path:
+                        type: PathPrefix
+                        value: /form-waiting/
+                    - path:
+                        type: PathPrefix
+                        value: /mcp/
+                  backendRefs:
+                    - name: n8n-webhook-processor
+                      port: 5678
+                - timeouts:
+                    request: 0s
+                  matches:
+                    - path:
+                        type: PathPrefix
+                        value: /
+                  backendRefs:
+                    - name: n8n-main
+                      port: 5678
+            EOF

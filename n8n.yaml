@@ -1,0 +1,59 @@
+config:
+  timezone: Europe/Rome
+
+env:
+  shared:
+    N8N_DIAGNOSTICS_ENABLED: "false"
+    N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+    N8N_TEMPLATES_ENABLED: "false"
+    EXTERNAL_FRONTEND_HOOKS_URLS: ""
+    N8N_DIAGNOSTICS_CONFIG_FRONTEND: ""
+    N8N_DIAGNOSTICS_CONFIG_BACKEND: ""
+    N8N_DEFAULT_BINARY_DATA_MODE: "database"
+    N8N_PUBLIC_API_DISABLED: "true"
+    N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+    N8N_SSRF_PROTECTION_ENABLED: "true"
+    N8N_SECURE_COOKIE: "true"
+    # N8N_SSRF_ALLOWED_HOSTNAMES: gemma-e2b-service.llmkube-system.svc.cluster.local
+
+image:
+  tag: "3.5.5"
+
+secretRefs:
+  existingSecret: n8n-core-secrets
+
+database:
+  type: postgresdb
+  host: n8n-cnpg-cluster-rw
+  database: n8n
+  user: n8n
+  passwordSecret:
+    name: n8n-cnpg-cluster-app
+    key: password
+
+redis:
+  enabled: true
+  host: n8n-valkey
+  port: 6379
+  passwordSecret:
+    name: valkey-auth
+    key: redis-password
+
+queueMode:
+  enabled: true
+  workerReplicaCount: 3
+
+webhookProcessor:
+  enabled: true
+  replicaCount: 3
+  disableProductionWebhooksOnMainProcess: true
+
+webhook:
+  enabled: true
+  url: https://n8n.homelab.localhost:8443
+
+taskRunners:
+  enabled: true
+  image:
+    repository: n8nio/runners
+    tag: "3.5.5-distroless"

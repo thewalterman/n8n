@@ -1,0 +1,40 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: n8n
+servers: 1
+agents: 3
+volumes:
+  - volume: /tmp/storage:/var/lib/rancher/k3s/storage
+    nodeFilters:
+      - agent:*
+ports:
+  - port: 8443:443
+    nodeFilters:
+      - loadbalancer
+registries:
+  create:
+    name: docker-io
+    hostPort: "5000"
+    proxy:
+      remoteURL: https://registry-1.docker.io
+    volumes:
+      - /tmp/registry:/var/lib/registry
+  config: |
+    mirrors:
+      "docker.io":
+        endpoint:
+          - http://docker-io:5000
+options:
+  k3s:
+    extraArgs:
+      - arg: --kubelet-arg=feature-gates=KubeletInUserNamespace=true
+        nodeFilters:
+          - server:*
+          - agent:*
+      - arg: "--node-taint=CriticalAddonsOnly=true:NoExecute"
+        nodeFilters:
+          - server:*
+      - arg: "--disable=traefik"
+        nodeFilters:
+          - server:*

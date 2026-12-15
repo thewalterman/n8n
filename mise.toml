@@ -1,0 +1,46 @@
+[env]
+_.file = ".env"
+
+[tools]
+helm = "3"
+helmfile = "latest"
+k3d = "latest"
+kubectl = "latest"
+mkcert = "latest"
+
+[tasks.env-init]
+quiet = true
+description = "Generate .env with random credentials (run once before first deploy)"
+run = '''
+  if [ -f .env ]; then
+    printf '.env already exists, aborting\n' >&2
+    exit 1
+  fi
+  printf 'REDIS_PASSWORD=%s\n' "$(openssl rand -hex 16)" >> .env
+  printf 'N8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
+  printf 'N8N_RUNNERS_AUTH_TOKEN=%s\n' "$(openssl rand -hex 32)" >> .env
+  printf '.env created\n'
+'''
+
+[tasks.k3d-create]
+quiet = true
+description = "Create cluster and deploy everything"
+run = '''
+  mkcert -install
+  k3d cluster create -c k3d.yaml
+  helmfile sync
+'''
+
+[tasks.llmkube-deploy]
+quiet = true
+description = "Install LLMKube operator and deploy the Gemma model"
+run = '''
+  helm repo add llmkube https://defilantech.github.io/LLMKube
+  helm repo update llmkube
+  helm upgrade --install llmkube llmkube/llmkube \
+    --namespace llmkube-system \
+    --create-namespace \
+    --wait \
+    --set modelCache.size=10Gi
+  kubectl apply -f model.yaml
+'''
